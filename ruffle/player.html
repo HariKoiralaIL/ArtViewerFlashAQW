@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Ruffle Player</title>
+    <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+    <script src="ruffle.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #444;
+        }
+
+        /*
+         * Outer wrapper fills the whole viewport.
+         * Uses flexbox to center the player div both ways,
+         * so letterbox/pillarbox bars appear on the correct sides.
+         */
+        #wrapper {
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #444;
+        }
+
+        /*
+         * #player is sized to the largest 16:9 (1920×1080) rectangle
+         * that fits inside the viewport without distortion.
+         *
+         * The trick: give it both a max-width and a max-height that
+         * enforce the aspect ratio against each viewport dimension.
+         *   - max-width: 100vw  — never wider than the screen
+         *   - max-height: 100vh — never taller than the screen
+         *   - width: calc(100vh * 16/9) — if height is the constraint,
+         *     width = that height × aspect ratio
+         *   - height: calc(100vw * 9/16) — if width is the constraint,
+         *     height = that width / aspect ratio
+         * The combination of width+height with their respective max
+         * constraints makes the browser pick the correct limiting axis
+         * automatically.
+         */
+        #player {
+            width:      calc(100vh * (16 / 9));
+            height:     calc(100vw * (9  / 16));
+            max-width:  100vw;
+            max-height: 100vh;
+            position: relative;
+            flex-shrink: 0;
+        }
+
+        #player ruffle-player {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        /* GPU acceleration hints */
+        #player, ruffle-player, canvas {
+            will-change: transform;
+            transform: translateZ(0);
+        }
+    </style>
+</head>
+<body>
+    <div id="wrapper">
+        <div id="player"></div>
+    </div>
+
+    <script>
+        // ═══════════════════════════════════════════════════════════
+        // CONFIGURE RUFFLE WITH PERFORMANCE OPTIMIZATIONS
+        // ═══════════════════════════════════════════════════════════
+        window.RufflePlayer = window.RufflePlayer || {};
+        window.RufflePlayer.config = {
+            autoplay: 'on',
+            unmuteOverlay: 'hidden',
+            backgroundColor: '#444444',
+            quality: 'high',
+            logLevel: 'error',
+            preferredRenderer: 'webgl',
+            warnOnUnsupportedContent: false,
+            letterbox: 'off',
+            maxExecutionDuration: 30,
+            baseUrl: window.location.origin
+        };
+
+        const ruffle = window.RufflePlayer.newest();
+        const player = ruffle.createPlayer();
+        document.getElementById("player").appendChild(player);
+
+
+        // ═══════════════════════════════════════════════════════════
+        // SKILL VIEWER SUPPORT
+        // ═══════════════════════════════════════════════════════════
+        window.loadSingleSkill = function(base64Data, linkageName) {
+            console.log('[SkillViewer] Loading single skill:', linkageName);
+            try {
+                const api = player.ruffle();
+                api.callExternalInterface('loadSingleSkill', base64Data, linkageName);
+                console.log('[SkillViewer] ✓ loadSingleSkill forwarded to AS3');
+                return true;
+            } catch (err) {
+                console.error('[SkillViewer] CRITICAL loadSingleSkill failed:', err);
+                return false;
+            }
+        };
+        console.log('[SkillViewer] window.loadSingleSkill defined');
+
+
+        // ═══════════════════════════════════════════════════════════
+        // EXTERNALINTERFACE BRIDGE
+        // ═══════════════════════════════════════════════════════════
+        window.logFromAS3 = function(message) {
+            console.log("[AS3 TRACE] " + message);
+            if (window.chrome && window.chrome.webview) {
+                window.chrome.webview.postMessage({ type: 'trace', level: 'log', message: "[AS3 TRACE] " + message });
+            }
+        };
+
+        window.swfReady = function() {
+            console.log("[AS3 TRACE] ✓ SWF ExternalInterface ready!");
+            if (window.chrome && window.chrome.webview) {
+                window.chrome.webview.postMessage({ type: 'trace', level: 'log', message: "[AS3 TRACE] ✓ SWF ExternalInterface ready!" });
+            }
+        };
+
+        window.itemCleared = function(slotType) {
+            console.log("[AS3 TRACE] ★★★ itemCleared called from Flash: " + slotType + " ★★★");
+            if (window.chrome && window.chrome.webview) {
+                window.chrome.webview.postMessage({ type: 'itemCleared', slotType: slotType });
+            }
+        };
+
+
+        // ═══════════════════════════════════════════════════════════
+        // JSON SAVE / LOAD
+        // ═══════════════════════════════════════════════════════════
+        window.saveCharacterJson = function(jsonString) {
+            console.log("[AS3 TRACE] saveCharacterJson called from AS3");
+            if (window.chrome && window.chrome.webview) {
+                window.chrome.webview.postMessage({ type: 'saveJson', jsonData: jsonString });
+            }
+        };
+
+        window.loadCharacterJson = async function(jsonString) {
+            try {
+                await new Promise(resolve => setTimeout(resolve, 200));
+                const api = player.ruffle();
+                api.callExternalInterface('loadCharacterJson', jsonString);
+                return true;
+            } catch (err) {
+                console.error('[AS3 TRACE] CRITICAL: loadCharacterJson failed:', err.message);
+                throw err;
+            }
+        };
+
+
+        // ═══════════════════════════════════════════════════════════
+        // PNG EXPORT
+        // ═══════════════════════════════════════════════════════════
+        window.captureSwfToPng = async function() {
+            console.log("[AS3 TRACE] captureSwfToPng called from AS3");
+            await capturePngImage();
+        };
+
+        async function checkItemIsCC(slotType) {
+            try {
+                await new Promise(resolve => setTimeout(resolve, 200));
+                const api = player.ruffle();
+                const result = api.callExternalInterface('checkItemIsCC', slotType);
+                const isCC = result === true || result === 'true' || result === 1 || result === '1';
+                if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage({ type: 'ccCheckResult', slotType: slotType, isCC: isCC });
+                }
+                return isCC;
+            } catch (err) {
+                console.error('[AS3 TRACE] CRITICAL: checkItemIsCC failed for ' + slotType + ':', err.message);
+                if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage({ type: 'ccCheckResult', slotType: slotType, isCC: false });
+                }
+                return false;
+            }
+        }
+
+        async function capturePngImage() {
+            try {
+                console.log("[AS3 TRACE] Starting PNG capture...");
+                const rufflePlayer = document.querySelector('ruffle-player');
+                if (!rufflePlayer) { console.error('[AS3 TRACE] Ruffle player not found'); return; }
+                const shadowRoot = rufflePlayer.shadowRoot;
+                if (!shadowRoot) { console.error('[AS3 TRACE] Shadow root not found'); return; }
+                const canvas = shadowRoot.querySelector('canvas');
+                if (!canvas) { console.error('[AS3 TRACE] Canvas not found in shadow root'); return; }
+
+                for (let i = 0; i < 5; i++) {
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+                }
+                await new Promise(resolve => setTimeout(resolve, 100));
+
+                const gl = canvas.getContext('webgl') || canvas.getContext('webgl2') || canvas.getContext('experimental-webgl');
+                if (gl) {
+                    try {
+                        gl.flush(); gl.finish();
+                        const pixels = new Uint8Array(canvas.width * canvas.height * 4);
+                        gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+                        const exportCanvas = document.createElement('canvas');
+                        exportCanvas.width = canvas.width; exportCanvas.height = canvas.height;
+                        const ctx = exportCanvas.getContext('2d');
+                        const imageData = ctx.createImageData(canvas.width, canvas.height);
+                        for (let y = 0; y < canvas.height; y++) {
+                            for (let x = 0; x < canvas.width; x++) {
+                                const s = ((canvas.height - y - 1) * canvas.width + x) * 4;
+                                const d = (y * canvas.width + x) * 4;
+                                imageData.data[d]     = pixels[s];
+                                imageData.data[d + 1] = pixels[s + 1];
+                                imageData.data[d + 2] = pixels[s + 2];
+                                imageData.data[d + 3] = pixels[s + 3];
+                            }
+                        }
+                        ctx.putImageData(imageData, 0, 0);
+                        const base64data = exportCanvas.toDataURL('image/png', 1.0).split(',')[1];
+                        if (window.chrome && window.chrome.webview) {
+                            window.chrome.webview.postMessage({ type: 'capturePng', imageData: base64data, width: exportCanvas.width, height: exportCanvas.height });
+                        }
+                        return;
+                    } catch (webglErr) {
+                        console.warn('[AS3 TRACE] WebGL read failed, trying canvas copy:', webglErr);
+                    }
+                }
+
+                // Fallback
+                const exportCanvas = document.createElement('canvas');
+                exportCanvas.width = canvas.width; exportCanvas.height = canvas.height;
+                const ctx = exportCanvas.getContext('2d', { alpha: true });
+                ctx.fillStyle = '#444444';
+                ctx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+                ctx.drawImage(canvas, 0, 0);
+                const base64data = exportCanvas.toDataURL('image/png', 1.0).split(',')[1];
+                if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage({ type: 'capturePng', imageData: base64data, width: exportCanvas.width, height: exportCanvas.height });
+                }
+            } catch (err) {
+                console.error('[AS3 TRACE] PNG capture error:', err);
+            }
+        }
+
+
+        // ═══════════════════════════════════════════════════════════
+        // SMART CONSOLE FILTERING
+        // ═══════════════════════════════════════════════════════════
+        const originalLog   = console.log;
+        const originalWarn  = console.warn;
+        const originalError = console.error;
+        const YOUR_LOG_PREFIXES = ['[AS3 TRACE]', '[CONFIG]', '[AVATAR]', '[CONTROLLER]'];
+
+        console.log = function(...args) {
+            const message = args.join(' ');
+            if (YOUR_LOG_PREFIXES.some(p => message.includes(p)) && window.chrome && window.chrome.webview) {
+                window.chrome.webview.postMessage({ type: 'trace', level: 'log', message });
+            }
+            originalLog.apply(console, args);
+        };
+        console.warn = function(...args) {
+            const message = args.join(' ');
+            if (YOUR_LOG_PREFIXES.some(p => message.includes(p)) && window.chrome && window.chrome.webview) {
+                window.chrome.webview.postMessage({ type: 'trace', level: 'warn', message });
+            }
+            originalWarn.apply(console, args);
+        };
+        console.error = function(...args) {
+            const message = args.join(' ');
+            if ((YOUR_LOG_PREFIXES.some(p => message.includes(p)) || message.includes('CRITICAL')) && window.chrome && window.chrome.webview) {
+                window.chrome.webview.postMessage({ type: 'trace', level: 'error', message });
+            }
+            originalError.apply(console, args);
+        };
+
+
+        // ═══════════════════════════════════════════════════════════
+        // LOAD character.swf
+        // ═══════════════════════════════════════════════════════════
+        player.load({
+            url: "../character.swf",
+            allowScriptAccess: true,
+            parameters: { wmode: 'direct' }
+        }).catch(err => originalError('CRITICAL: Failed to load character.swf:', err));
+
+
+        // ═══════════════════════════════════════════════════════════
+        // EQUIPMENT LOADING
+        // ═══════════════════════════════════════════════════════════
+        async function callGame(functionName, base64Data, fileName, gender) {
+            try {
+                console.log('[AS3 TRACE] callGame called: ' + functionName + ', fileName: ' + fileName);
+
+                if (functionName === 'clearMonster' || functionName.startsWith('clear')) {
+                    const api = player.ruffle();
+                    api.callExternalInterface(functionName);
+                    console.log('[AS3 TRACE] ✓ ' + functionName + ' completed');
+                    return true;
+                }
+
+                await new Promise(resolve => setTimeout(resolve, 150));
+                const api = player.ruffle();
+
+                if (functionName.startsWith('load')) {
+                    const clearFunction = 'clear' + functionName.replace('load', '');
+                    try {
+                        api.callExternalInterface(clearFunction);
+                        await new Promise(resolve => setTimeout(resolve, 50));
+                    } catch (clearErr) { /* first load, ok */ }
+                }
+
+                if (functionName === 'loadMonster') {
+                    api.callExternalInterface('loadMonster', base64Data, fileName);
+                } else if (functionName === 'clearMonster') {
+                    api.callExternalInterface('clearMonster');
+                } else if (functionName === 'loadHair' || functionName === 'loadArmor') {
+                    api.callExternalInterface(functionName, base64Data, fileName, gender || 'M');
+                } else if (functionName === 'loadTitle') {
+                    api.callExternalInterface('loadTitle', base64Data, fileName);
+                } else {
+                    api.callExternalInterface(functionName, base64Data, fileName);
+                }
+
+                console.log('[AS3 TRACE] ✓ ' + functionName + ' call completed successfully');
+                return true;
+            } catch (err) {
+                originalError('CRITICAL: ' + functionName + ' failed for ' + fileName + ':', err.message);
+                throw err;
+            }
+        }
+
+        async function reapplyColorsToSlot(slotType) {
+            try {
+                await new Promise(resolve => setTimeout(resolve, 150));
+                const api = player.ruffle();
+                api.callExternalInterface('reapplyColorsToSlot', slotType);
+                return true;
+            } catch (err) {
+                console.error('[AS3 TRACE] Error reapplying colors to ' + slotType + ':', err);
+                return false;
+            }
+        }
+
+        async function setGauntletMode(enabled) {
+            try {
+                await new Promise(resolve => setTimeout(resolve, 150));
+                const api = player.ruffle();
+                api.callExternalInterface('gauntletMode', enabled);
+                return true;
+            } catch (err) {
+                originalError('CRITICAL: gauntletMode failed:', err.message);
+                throw err;
+            }
+        }
+
+        window.testConnection = async function() {
+            try {
+                await new Promise(resolve => setTimeout(resolve, 200));
+                const api = player.ruffle();
+                const result = api.callExternalInterface('testFunction');
+                alert('Response from AS3: ' + result);
+            } catch(err) {
+                alert('Test failed: ' + err.message);
+            }
+        };
+
+
+        // ═══════════════════════════════════════════════════════════
+        // DRAG & DROP DETECTION
+        // ═══════════════════════════════════════════════════════════
+        let dragCounter = 0;
+        document.addEventListener('dragenter', (e) => {
+            e.preventDefault(); dragCounter++;
+            if (e.dataTransfer.types.includes('Files')) {
+                window.chrome.webview.postMessage({ type: 'dragEnter', hasFiles: true });
+            }
+        });
+        document.addEventListener('dragleave', (e) => {
+            e.preventDefault(); dragCounter--;
+            if (dragCounter === 0) window.chrome.webview.postMessage({ type: 'dragLeave' });
+        });
+        document.addEventListener('dragover',  (e) => e.preventDefault());
+        document.addEventListener('drop',      (e) => e.preventDefault());
+
+
+        // ═══════════════════════════════════════════════════════════
+        // PLAYER EVENTS
+        // ═══════════════════════════════════════════════════════════
+        player.addEventListener('loadeddata', () => {});
+        player.addEventListener('error', (e) => originalError('CRITICAL: Player error:', e));
+
+
+        // ═══════════════════════════════════════════════════════════
+        // KEYBOARD SHORTCUTS
+        // ═══════════════════════════════════════════════════════════
+        document.addEventListener('keydown', (e) => {		
+            if (e.key === '2') {
+                e.preventDefault();
+                capturePngImage();
+            }
+            if (e.key === '3') {
+                e.preventDefault();
+                try {
+                    const api = player.ruffle();
+                    api.callExternalInterface('saveCharacterJson');
+                } catch (err) {
+                    console.error('[AS3 TRACE] Error calling saveCharacterJson:', err);
+                }
+            }
+            if (e.key === '4') {
+                e.preventDefault();
+                if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage({ type: 'showInfo' });
+                }
+            }		
+        });
+    </script>
+</body>
+</html>
